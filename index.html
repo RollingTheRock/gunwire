@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>GunWire</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0a0c; display: flex; align-items: center; justify-content: center; }
+  canvas {
+    background: #000;
+    width: min(96vw, 170.67vh);
+    height: auto;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="480" height="270"></canvas>
+<script>
+'use strict';
+
+// ============ 配置 ============
+const CFG = {
+  W: 480, H: 270,
+  WALL: 4,                  // 上下砖墙高度
+  GUN_W: 17, GUN_H: 11,     // 碰撞盒
+  SPIN: 2.2,
+  RECOIL: 130,
+  RECOIL_SPIN: 3.0,
+  BULLET_SPEED: 450,
+  BULLET_LIFE: 1.4,
+  FIRE_COOLDOWN: 0.22,
+  DRAG: 0.35,
+  ANG_DRAG: 0.6,
+  GRAVITY: 15,
+  HIT_PAD: 2,
+  RESPAWN: 2.0,             // 演示模式重生秒数
+};
+
+const DT = 1 / 60;
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+// ============ 5×7 像素字库 ============
+const FONT = {
+  A:['.###.','#...#','#...#','#####','#...#','#...#','#...#'],
+  B:['####.','#...#','#...#','####.','#...#','#...#','####.'],
+  C:['.###.','#...#','#....','#....','#....','#...#','.###.'],
+  D:['####.','#...#','#...#','#...#','#...#','#...#','####.'],
+  E:['#####','#....','#....','####.','#....','#....','#####'],
+  F:['#####','#....','#....','####.','#....','#....','#....'],
+  G:['.###.','#...#','#....','#.###','#...#','#...#','.###.'],
+  H:['#...#','#...#','#...#','#####','#...#','#...#','#...#'],
+  I:['#####','..#..','..#..','..#..','..#..','..#..','#####'],
+  J:['..###','...#.','...#.','...#.','...#.','#..#.','.##..'],
+  K:['#...#','#..#.','#.#..','##...','#.#..','#..#.','#...#'],
+  L:['#....','#....','#....','#....','#....','#....','#####'],
+  M:['#...#','##.##','#.#.#','#.#.#','#...#','#...#','#...#'],
+  N:['#...#','#...#','##..#','#.#.#','#..##','#...#','#...#'],
+  O:['.###.','#...#','#...#','#...#','#...#','#...#','.###.'],
+  P:['####.','#...#','#...#','####.','#....','#....','#....'],
+  Q:['.###.','#...#','#...#','#...#','#.#.#','#..#.','.##.#'],
+  R:['####.','#...#','#...#','####.','#.#..','#..#.','#...#'],
+  S:['.####','#....','#....','.###.','....#','....#','####.'],
+  T:['#####','..#..','..#..','..#..','..#..','..#..','..#..'],
+  U:['#...#','#...#','#...#','#...#','#...#','#...#','.###.'],
+  V:['#...#','#...#','#...#','#...#','#...#','.#.#.','..#..'],
+  W:['#...#','#...#','#...#','#.#.#','#.#.#','##.##','#...#'],
+  X:['#...#','#...#','.#.#.','..#..','.#.#.','#...#','#...#'],
+  Y:['#...#','#...#','.#.#.','..#..','..#..','..#..','..#..'],
+  Z:['#####','....#','...#.','..#..','.#...','#....','#####'],
+  '0':['.###.','#...#','#..##','#.#.#','##..#','#...#','.###.'],
+  '1':['..#..','.##..','..#..','..#..','..#..','..#..','.###.'],
+  '2':['.###.','#...#','....#','...#.','..#..','.#...','#####'],
+  '3':['####.','....#','....#','.###.','....#','....#','####.'],
+  '4':['...#.','..##.','.#.#.','#..#.','#####','...#.','...#.'],
+  '5':['#####','#....','####.','....#','....#','#...#','.###.'],
+  '6':['.###.','#....','#....','####.','#...#','#...#','.###.'],
+  '7':['#####','....#','...#.','..#..','..#..','..#..','..#..'],
+  '8':['.###.','#...#','#...#','.###.','#...#','#...#','.###.'],
+  '9':['.###.','#...#','#...#','.####','....#','....#','.###.'],
+  ' ':['.....','.....','.....','.....','.....','.....','.....'],
+  '-':['.....','.....','.....','#####','.....','.....','.....'],
+  ':':['.....','..#..','.....','.....','.....','..#..','.....'],
+  '!':['..#..','..#..','..#..','..#..','..#..','.....','..#..'],
+};
+
+function textWidth(text, scale) {
+  return text.length * 6 * scale - scale;
+}
+
+function drawText(text, x, y, scale, color, align = 'left', shadow = null) {
+  text = String(text).toUpperCase();
+  const w = textWidth(text, scale);
+  let sx = align === 'center' ? Math.round(x - w / 2) : Math.round(x);
+  const sy = Math.round(y);
+  const paint = (ox, oy, c) => {
+    ctx.fillStyle = c;
+    let cx = sx + ox;
+    for (const ch of text) {
+      const glyph = FONT[ch] || FONT[' '];
+      for (let r = 0; r < 7; r++) {
+        for (let col = 0; col < 5; col++) {
+          if (glyph[r][col] === '#') ctx.fillRect(cx + col * scale, sy + oy + r * scale, scale, scale);
+        }
+      }
+      cx += 6 * scale;
+    }
+  };
+  if (shadow) paint(scale, scale, shadow);
+  paint(0, 0, color);
+}
+
+// ============ 像素枪精灵 ============
+// '#'=主体  '+'=高光  'd'=阴影  'm'=枪口
+const GUN_SPRITE = [
+  '.....++.........',
+  '..############..',
+  '.+############m.',
+  '.+##dd####......',
+  '.##..##.........',
+  '.##..##.........',
+  '.##.............',
+  '.##.............',
+];
+const SPRITE_W = 16, SPRITE_H = 8;
+
+function makeGunSprite(pal) {
+  const c = document.createElement('canvas');
+  c.width = SPRITE_W; c.height = SPRITE_H;
+  const g = c.getContext('2d');
+  for (let r = 0; r < SPRITE_H; r++) {
+    for (let col = 0; col < SPRITE_W; col++) {
+      const ch = GUN_SPRITE[r][col];
+      if (ch === '.') continue;
+      g.fillStyle = pal[ch] || pal['#'];
+      g.fillRect(col, r, 1, 1);
+    }
+  }
+  return c;
+}
+
+const PALETTES = {
+  blue: { '#': '#4a90e2', '+': '#8ec2f5', 'd': '#2b5c9c', 'm': '#ffd75e' },
+  red:  { '#': '#e04040', '+': '#f58e8e', 'd': '#9c2b2b', 'm': '#ffd75e' },
+};
+
+// ============ 音效（WebAudio 合成） ============
+let AC = null;
+function audio() {
+  if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+  if (AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function tone(freqA, freqB, dur, type = 'square', vol = 0.08) {
+  const ac = audio();
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freqA, ac.currentTime);
+  o.frequency.exponentialRampToValueAtTime(Math.max(1, freqB), ac.currentTime + dur);
+  g.gain.setValueAtTime(vol, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+  o.connect(g).connect(ac.destination);
+  o.start(); o.stop(ac.currentTime + dur);
+}
+function sfxShoot() { tone(700, 180, 0.09, 'square', 0.06); }
+function sfxBlip() { tone(1000, 1000, 0.06, 'square', 0.05); }
+function sfxWin() {
+  [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, f, 0.12, 'square', 0.06), i * 110));
+}
+function sfxExplode() {
+  const ac = audio();
+  const dur = 0.35;
+  const buf = ac.createBuffer(1, ac.sampleRate * dur, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  const filter = ac.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(1200, ac.currentTime);
+  filter.frequency.exponentialRampToValueAtTime(80, ac.currentTime + dur);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.25, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+  src.connect(filter).connect(g).connect(ac.destination);
+  src.start();
+}
+
+// ============ 实体 ============
+class Gun {
+  constructor(palette, sprite, name) {
+    this.palette = palette;
+    this.sprite = sprite;
+    this.name = name;
+    this.alive = true;
+    this.aiTimer = 0.5;
+    this.respawn = 0;
+  }
+  reset(x, y, angle, baseSpin) {
+    this.x = x; this.y = y; this.angle = angle;
+    this.vx = 0; this.vy = 0;
+    this.baseSpin = baseSpin;
+    this.angVel = 0;
+    this.cooldown = 0;
+    this.alive = true;
+    this.aiTimer = 0.5 + Math.random();
+  }
+  muzzle() {
+    const c = Math.cos(this.angle), s = Math.sin(this.angle);
+    // 枪口局部 (8, -1)
+    return { x: this.x + 8 * c + s, y: this.y + 8 * s - c };
+  }
+  update(dt) {
+    if (!this.alive) return;
+    this.cooldown = Math.max(0, this.cooldown - dt);
+    this.vy += CFG.GRAVITY * dt;
+    this.vx -= this.vx * CFG.DRAG * dt;
+    this.vy -= this.vy * CFG.DRAG * dt;
+    this.angVel -= this.angVel * CFG.ANG_DRAG * dt;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.angle += (this.baseSpin + this.angVel) * dt;
+    const pad = 12;
+    if (this.x < pad) { this.x = pad; this.vx = Math.abs(this.vx) * 0.7; }
+    if (this.x > CFG.W - pad) { this.x = CFG.W - pad; this.vx = -Math.abs(this.vx) * 0.7; }
+    if (this.y < CFG.WALL + pad) { this.y = CFG.WALL + pad; this.vy = Math.abs(this.vy) * 0.7; }
+    if (this.y > CFG.H - CFG.WALL - pad) { this.y = CFG.H - CFG.WALL - pad; this.vy = -Math.abs(this.vy) * 0.7; }
+  }
+  fire(silent = false) {
+    if (!this.alive || this.cooldown > 0) return false;
+    const m = this.muzzle();
+    bullets.push(new Bullet(m.x, m.y, this.angle, this.palette['#']));
+    const c = Math.cos(this.angle), s = Math.sin(this.angle);
+    this.vx -= c * CFG.RECOIL;
+    this.vy -= s * CFG.RECOIL;
+    this.angVel += (Math.random() < 0.5 ? -1 : 1) * CFG.RECOIL_SPIN;
+    this.cooldown = CFG.FIRE_COOLDOWN;
+    flashes.push({ x: m.x, y: m.y, life: 0.07, max: 0.07 });
+    for (let i = 0; i < 3; i++) {
+      smokes.push({
+        x: m.x, y: m.y,
+        vx: -c * 15 + (Math.random() - 0.5) * 20,
+        vy: -s * 15 + (Math.random() - 0.5) * 20,
+        size: 2 + Math.random() * 2, life: 0.8, max: 0.8,
+      });
+    }
+    addShake(0.8, 0.08);
+    if (!silent) sfxShoot();
+    return true;
+  }
+  draw(ctx) {
+    if (!this.alive) return;
+    ctx.save();
+    ctx.translate(Math.round(this.x), Math.round(this.y));
+    ctx.rotate(this.angle);
+    ctx.drawImage(this.sprite, -SPRITE_W / 2, -SPRITE_H / 2);
+    ctx.restore();
+    drawText(this.name, Math.round(this.x), Math.round(this.y) - 18, 1, '#e8e8e8', 'center');
+  }
+}
+
+class Bullet {
+  constructor(x, y, angle, color) {
+    this.x = x; this.y = y;
+    this.vx = Math.cos(angle) * CFG.BULLET_SPEED;
+    this.vy = Math.sin(angle) * CFG.BULLET_SPEED;
+    this.color = color;
+    this.life = CFG.BULLET_LIFE;
+    this.dead = false;
+  }
+  update(dt) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.life -= dt;
+    if (this.life <= 0 || this.x < 0 || this.x > CFG.W || this.y < 0 || this.y > CFG.H) this.dead = true;
+  }
+  draw(ctx) {
+    const len = 7;
+    const m = Math.hypot(this.vx, this.vy);
+    const tx = Math.round(this.x - (this.vx / m) * len), ty = Math.round(this.y - (this.vy / m) * len);
+    ctx.strokeStyle = this.color;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(tx + 0.5, ty + 0.5); ctx.lineTo(Math.round(this.x) + 0.5, Math.round(this.y) + 0.5); ctx.stroke();
+    // 闪烁弹头
+    if (Math.floor(performance.now() / 60) % 2 === 0) ctx.fillStyle = '#fff';
+    else ctx.fillStyle = this.color;
+    ctx.fillRect(Math.round(this.x) - 1, Math.round(this.y) - 1, 2, 2);
+  }
+}
+
+// ============ 全局状态 ============
+let bullets = [];
+let fragments = [];
+let flashes = [];
+let smokes = [];
+let sparks = [];
+let scene = 'title';   // title | playing | over
+let mode = 'ai';       // ai | pvp
+let winner = null;
+let shakeT = 0, shakeDur = 0, shakeMag = 0;
+let hitStop = 0;
+let flashA = 0;
+
+const blue = new Gun(PALETTES.blue, makeGunSprite(PALETTES.blue), 'Player');
+const red = new Gun(PALETTES.red, makeGunSprite(PALETTES.red), 'AI');
+
+function addShake(mag, dur) {
+  if (mag >= shakeMag || shakeT <= 0) { shakeMag = mag; shakeDur = dur; shakeT = dur; }
+}
+
+function startGame(m) {
+  mode = m;
+  blue.name = m === 'ai' ? 'Player' : 'P1';
+  red.name = m === 'ai' ? 'AI' : 'P2';
+  blue.reset(CFG.W * 0.25, CFG.H * 0.5, 0, CFG.SPIN);
+  red.reset(CFG.W * 0.75, CFG.H * 0.5, Math.PI, -CFG.SPIN);
+  bullets = []; fragments = []; flashes = []; smokes = []; sparks = [];
+  winner = null;
+  hitStop = 0; flashA = 0;
+  scene = 'playing';
+}
+
+function startDemo() {
+  blue.name = ''; red.name = '';
+  blue.reset(CFG.W * 0.3, CFG.H * 0.55, 0, CFG.SPIN);
+  red.reset(CFG.W * 0.7, CFG.H * 0.45, Math.PI, -CFG.SPIN);
+  bullets = []; fragments = []; flashes = []; smokes = []; sparks = [];
+  winner = null;
+  hitStop = 0; flashA = 0;
+  scene = 'title';
+}
+
+function normAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function hitTest(b, g) {
+  const dx = b.x - g.x, dy = b.y - g.y;
+  const c = Math.cos(-g.angle), s = Math.sin(-g.angle);
+  const lx = dx * c - dy * s, ly = dx * s + dy * c;
+  return Math.abs(lx) < CFG.GUN_W / 2 + CFG.HIT_PAD && Math.abs(ly) < CFG.GUN_H / 2 + CFG.HIT_PAD;
+}
+
+function explode(g, quiet = false) {
+  g.alive = false;
+  for (let i = 0; i < 14; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 60 + Math.random() * 140;
+    fragments.push({
+      x: g.x, y: g.y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      angle: Math.random() * Math.PI * 2,
+      angVel: (Math.random() - 0.5) * 16,
+      w: 2 + Math.random() * 3, h: 2 + Math.random() * 3,
+      color: [g.palette['#'], g.palette['+'], g.palette['d']][i % 3],
+      life: 1,
+    });
+  }
+  for (let i = 0; i < 10; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 30 + Math.random() * 100;
+    sparks.push({
+      x: g.x, y: g.y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      life: 0.4 + Math.random() * 0.3, max: 0.7,
+    });
+  }
+  addShake(3.5, 0.25);
+  flashA = 1;
+  hitStop = 0.06;
+  if (!quiet) sfxExplode();
+}
+
+function aiControl(g, target, dt, silent) {
+  if (!g.alive || !target.alive) return;
+  g.aiTimer -= dt;
+  if (g.aiTimer > 0) return;
+  const pred = g.angle + (g.baseSpin + g.angVel) * 0.3;
+  const aim = Math.atan2(target.y - g.y, target.x - g.x);
+  const diff = Math.abs(normAngle(pred - aim));
+  if (diff < 0.12) {
+    g.fire(silent);
+    g.aiTimer = 0.5 + Math.random() * 1.2;
+  } else {
+    g.aiTimer = 0.05;
+  }
+}
+
+// ============ 静态背景 / CRT 滤镜（预渲染） ============
+function makeBackground() {
+  const c = document.createElement('canvas');
+  c.width = CFG.W; c.height = CFG.H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#232326';
+  g.fillRect(0, 0, CFG.W, CFG.H);
+  // 点阵网格
+  g.fillStyle = 'rgba(255,255,255,0.045)';
+  for (let y = 8; y < CFG.H; y += 16)
+    for (let x = 8; x < CFG.W; x += 16)
+      g.fillRect(x, y, 1, 1);
+  // 像素砖墙
+  const brick = (y0) => {
+    for (let row = 0; row < CFG.WALL; row += 2) {
+      for (let x = 0; x < CFG.W; x += 8) {
+        const off = (row / 2) % 2 === 0 ? 0 : 4;
+        g.fillStyle = '#3a3a40';
+        g.fillRect(x + off, y0 + row, 7, 2);
+        g.fillStyle = '#55555e';
+        g.fillRect(x + off, y0 + row, 7, 1);
+      }
+    }
+  };
+  brick(0);
+  brick(CFG.H - CFG.WALL);
+  return c;
+}
+
+function makeCRT() {
+  const c = document.createElement('canvas');
+  c.width = CFG.W; c.height = CFG.H;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(0,0,0,0.16)';
+  for (let y = 2; y < CFG.H; y += 3) g.fillRect(0, y, CFG.W, 1);
+  const v = g.createRadialGradient(CFG.W / 2, CFG.H / 2, CFG.H * 0.45, CFG.W / 2, CFG.H / 2, CFG.H * 0.95);
+  v.addColorStop(0, 'rgba(0,0,0,0)');
+  v.addColorStop(1, 'rgba(0,0,0,0.38)');
+  g.fillStyle = v;
+  g.fillRect(0, 0, CFG.W, CFG.H);
+  return c;
+}
+
+const bgCanvas = makeBackground();
+const crtCanvas = makeCRT();
+
+// ============ 主循环 ============
+function updateParticles(dt) {
+  for (const f of fragments) {
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    f.vx -= f.vx * 0.8 * dt; f.vy -= f.vy * 0.8 * dt;
+    f.angle += f.angVel * dt;
+    f.life -= dt * 0.5;
+  }
+  fragments = fragments.filter(f => f.life > 0);
+  for (const f of flashes) f.life -= dt;
+  flashes = flashes.filter(f => f.life > 0);
+  for (const s of smokes) {
+    s.x += s.vx * dt; s.y += s.vy * dt;
+    s.life -= dt;
+  }
+  smokes = smokes.filter(s => s.life > 0);
+  for (const s of sparks) {
+    s.x += s.vx * dt; s.y += s.vy * dt;
+    s.life -= dt;
+  }
+  sparks = sparks.filter(s => s.life > 0);
+}
+
+function step(dt) {
+  blue.update(dt);
+  red.update(dt);
+
+  if (scene === 'title') {
+    // 街机演示：双 AI 互射，死亡后重生
+    aiControl(blue, red, dt, true);
+    aiControl(red, blue, dt, true);
+    for (const g of [blue, red]) {
+      if (!g.alive) {
+        g.respawn -= dt;
+        if (g.respawn <= 0) {
+          g.reset(CFG.W * (0.25 + Math.random() * 0.5), CFG.WALL + 20 + Math.random() * (CFG.H - 2 * CFG.WALL - 40),
+            Math.random() * Math.PI * 2, Math.random() < 0.5 ? CFG.SPIN : -CFG.SPIN);
+        }
+      }
+    }
+  } else if (scene === 'playing' && mode === 'ai') {
+    aiControl(red, blue, dt, false);
+  }
+
+  for (const b of bullets) b.update(dt);
+  for (const b of bullets) {
+    if (b.dead) continue;
+    const target = b.color === blue.palette['#'] ? red : blue;
+    if (target.alive && hitTest(b, target)) {
+      b.dead = true;
+      const quiet = scene === 'title';
+      explode(target, quiet);
+      target.respawn = CFG.RESPAWN;
+    }
+  }
+  if (scene === 'playing' && (!blue.alive || !red.alive)) {
+    winner = !blue.alive && !red.alive ? 'draw' : !blue.alive ? red : blue;
+    scene = 'over';
+    sfxWin();
+  }
+  bullets = bullets.filter(b => !b.dead);
+  updateParticles(dt);
+
+  if (shakeT > 0) shakeT -= dt;
+  if (flashA > 0) flashA = Math.max(0, flashA - dt * 4);
+}
+
+function drawWorld() {
+  ctx.drawImage(bgCanvas, 0, 0);
+  // 烟雾（像素方块）
+  for (const s of smokes) {
+    ctx.globalAlpha = (s.life / s.max) * 0.4;
+    ctx.fillStyle = '#bdbdc4';
+    const sz = Math.max(1, Math.round(s.size * (1 + (1 - s.life / s.max))));
+    ctx.fillRect(Math.round(s.x - sz / 2), Math.round(s.y - sz / 2), sz, sz);
+  }
+  ctx.globalAlpha = 1;
+  // 枪口火光（像素十字）
+  for (const f of flashes) {
+    const t = f.life / f.max;
+    const x = Math.round(f.x), y = Math.round(f.y);
+    ctx.fillStyle = '#fff3b0';
+    ctx.fillRect(x - 1, y - 1, 3, 3);
+    ctx.fillStyle = 'rgba(255,190,60,' + (0.9 * t) + ')';
+    ctx.fillRect(x - 4, y, 9, 1);
+    ctx.fillRect(x, y - 4, 1, 9);
+  }
+  // 碎片
+  for (const f of fragments) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, f.life);
+    ctx.translate(Math.round(f.x), Math.round(f.y));
+    ctx.rotate(f.angle);
+    ctx.fillStyle = f.color;
+    ctx.fillRect(-Math.round(f.w / 2), -Math.round(f.h / 2), Math.round(f.w), Math.round(f.h));
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  // 火花
+  for (const s of sparks) {
+    ctx.globalAlpha = Math.max(0, s.life / s.max);
+    ctx.fillStyle = '#ff6a3c';
+    ctx.fillRect(Math.round(s.x), Math.round(s.y), 2, 2);
+  }
+  ctx.globalAlpha = 1;
+
+  blue.draw(ctx);
+  red.draw(ctx);
+  for (const b of bullets) b.draw(ctx);
+}
+
+function render() {
+  ctx.save();
+  if (shakeT > 0) {
+    const k = shakeMag * (shakeT / shakeDur);
+    ctx.translate(Math.round((Math.random() - 0.5) * 2 * k), Math.round((Math.random() - 0.5) * 2 * k));
+  }
+  drawWorld();
+  ctx.restore();
+
+  if (scene === 'title') {
+    // 顶部压暗条让文字更突出
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(0, 24, CFG.W, 130);
+    drawText('GUNWIRE', CFG.W / 2, 48, 6, '#f2f2f2', 'center', '#4a90e2');
+    const blink = Math.floor(performance.now() / 400) % 2 === 0;
+    if (blink) {
+      drawText('PRESS 1 - VS AI', CFG.W / 2, 112, 2, '#ffd75e', 'center');
+      drawText('PRESS 2 - 2 PLAYERS', CFG.W / 2, 132, 2, '#ffd75e', 'center');
+    }
+    drawText('P1:SPACE  P2:ENTER', CFG.W / 2, CFG.H - 24, 1, '#8a8a92', 'center');
+  } else if (scene === 'over') {
+    const msg = winner === 'draw' ? 'DRAW' : (winner === blue ? blue.name : red.name) + ' WINS';
+    drawText(msg, CFG.W / 2, CFG.H / 2 - 24, 4, '#f2f2f2', 'center', '#e04040');
+    if (Math.floor(performance.now() / 400) % 2 === 0)
+      drawText('PRESS R TO RESTART', CFG.W / 2, CFG.H / 2 + 14, 1, '#ffd75e', 'center');
+    drawText('ESC - TITLE', CFG.W / 2, CFG.H / 2 + 28, 1, '#8a8a92', 'center');
+  }
+
+  // 命中闪白
+  if (flashA > 0) {
+    ctx.fillStyle = 'rgba(255,255,255,' + (flashA * 0.55) + ')';
+    ctx.fillRect(0, 0, CFG.W, CFG.H);
+  }
+  // CRT 滤镜
+  ctx.drawImage(crtCanvas, 0, 0);
+}
+
+let last = performance.now(), acc = 0;
+function frame(t) {
+  const realDt = Math.min(0.1, (t - last) / 1000);
+  last = t;
+  if (hitStop > 0) {
+    hitStop -= realDt;           // 顿帧：冻结世界，只渲染
+  } else {
+    acc += realDt;
+    while (acc >= DT) { step(DT); acc -= DT; }
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ============ 输入 ============
+document.addEventListener('keydown', (e) => {
+  audio(); // 首次交互初始化音频
+  if (scene === 'title') {
+    if (e.code === 'Digit1') { sfxBlip(); startGame('ai'); }
+    else if (e.code === 'Digit2') { sfxBlip(); startGame('pvp'); }
+    return;
+  }
+  if (scene === 'playing') {
+    if (e.code === 'Space') { e.preventDefault(); blue.fire(); }
+    if (mode === 'pvp' && e.code === 'Enter') red.fire();
+    if (e.code === 'Escape') { sfxBlip(); startDemo(); }
+    return;
+  }
+  if (scene === 'over') {
+    if (e.code === 'KeyR') { sfxBlip(); startGame(mode); }
+    if (e.code === 'Escape') { sfxBlip(); startDemo(); }
+  }
+});
+
+// ============ 启动 ============
+startDemo();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+# Reference video
+*.mp4
+
+# Internal planning docs
+docs/superpowers/
